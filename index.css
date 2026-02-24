@@ -1,0 +1,215 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,700;1,700&family=Roboto:wght@400;500;700&display=swap');
+
+:root {
+  /* Paleta Cristã */
+  --primary: #5B9BD5;
+  /* Azul Celestial - Céu, divindade, fidelidade */
+  --primary-dark: #4A7FB8;
+  /* Azul mais escuro para hover */
+  --primary-light: #7DB3E8;
+  /* Azul mais claro para backgrounds */
+
+  --secondary: #9370DB;
+  /* Roxo Real - Realeza de Cristo, espiritualidade */
+  --secondary-dark: #7B5BBF;
+  /* Roxo mais escuro */
+  --secondary-light: #B399E8;
+  /* Roxo mais claro */
+
+  --accent-gold: #DAA520;
+  /* Dourado - Glória divina, santidade */
+  --accent-lilac: #dcd0ff;
+  /* Lilás suave - mantido para suavidade */
+
+  /* Cores de status */
+  --success: #5B9BD5;
+  /* Azul em vez de verde */
+  --warning: #F4C430;
+  /* Dourado suave */
+  --error: #E74C3C;
+  /* Vermelho para erros */
+  --info: #9370DB;
+  /* Roxo para informações */
+}
+
+body {
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Material Symbols configuration */
+.material-symbols-outlined {
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+}
+
+.fill-icon {
+  font-variation-settings: 'FILL' 1;
+}
+
+/* Scrollbar reset */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* EBOOK PREMIUM SYSTEM */
+.ebook-premium {
+  line-height: 1.6;
+  color: #000;
+  font-family: 'Georgia', 'Times New Roman', serif;
+  text-align: justify;
+  hyphens: auto;
+  word-spacing: 0.05em;
+  font-size: 18px;
+}
+
+.ebook-premium h1,
+.ebook-premium h2,
+.ebook-premium h3 {
+  font-family: 'Playfair Display', serif;
+  color: var(--primary-dark);
+  text-align: center;
+  margin-top: 2.5rem;
+  margin-bottom: 1.5rem;
+  line-height: 1.2;
+}
+
+.ebook-premium h1 {
+  font-size: 2.5rem;
+  border-bottom: 2px solid var(--accent-gold);
+  padding-bottom: 1rem;
+  margin-top: 0;
+}
+
+.ebook-premium h2 {
+  font-size: 1.8rem;
+}
+
+.ebook-premium h3 {
+  font-size: 1.4rem;
+  text-align: left;
+}
+
+.ebook-premium p {
+  margin-bottom: 0.8rem;
+  text-indent: 48px;
+}
+
+.ebook-premium p:first-of-type {
+  text-indent: 0;
+}
+
+/* Drop Cap (Capitular) */
+.ebook-premium p:first-of-type::first-letter {
+  float: left;
+  font-family: 'Playfair Display', serif;
+  font-size: 4.5rem;
+  line-height: 0.8;
+  padding-top: 0.1rem;
+  padding-right: 0.5rem;
+  color: var(--primary);
+  font-weight: bold;
+}
+
+.ebook-premium blockquote {
+  border-left: 4px solid var(--accent-gold);
+  background: #fffdf5;
+  padding: 1.5rem;
+  margin: 2rem 0;
+  font-style: italic;
+  border-radius: 0 1rem 1rem 0;
+  text-indent: 0;
+}
+
+.ebook-premium .page-break {
+  page-break-after: always;
+  border-top: 1px dashed #eee;
+  margin: 4rem 0;
+  position: relative;
+}
+
+.ebook-premium .page-break::after {
+  content: "Próxima Página";
+  position: absolute;
+  top: -0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: white;
+  padding: 0 1rem;
+  font-size: 0.7rem;
+  color: #ccc;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+#lumina-pdf-export-stage .ebook-premium,
+.pdf-export-mode {
+  padding: 0 !important;
+  margin: 0 !important;
+  width: 100% !important;
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  font-family: 'Georgia', 'Times New Roman', serif !important;
+}
+
+#lumina-pdf-export-stage p,
+.pdf-export-mode p {
+  margin-bottom: 0.8rem !important;
+  line-height: 1.6 !important;
+  text-indent: 48px !important;
+  color: #000000 !important;
+  text-align: justify !important;
+}
+
+.pdf-export-mode p:first-of-type {
+  text-indent: 0 !important;
+}
+
+/* Desativa Drop Cap para manter estabilidade no PDF */
+.pdf-export-mode p:first-of-type::first-letter {
+  float: none !important;
+  font-size: inherit !important;
+  color: inherit !important;
+  padding: 0 !important;
+  font-weight: normal !important;
+}
+
+/* PRINT OPTIMIZATION */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .ebook-premium-print-container,
+  .ebook-premium-print-container * {
+    visibility: visible;
+  }
+
+  .ebook-premium-print-container {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: white !important;
+  }
+
+  /* Hide UI elements during print */
+  header,
+  footer,
+  aside,
+  .sticky,
+  button {
+    display: none !important;
+  }
+
+  .ebook-premium {
+    padding: 0;
+    margin: 0;
+    box-shadow: none !important;
+  }
+}

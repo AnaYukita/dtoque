@@ -1,0 +1,8 @@
+{
+  "name": "DToque Boutique e Ebooks Cristãos",
+  "description": "Uma plataforma completa para descobrir, criar e promover e-books usando inteligência artificial generativa.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}

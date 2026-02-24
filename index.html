@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="light">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DToque Boutique e Ebooks Cristãos</title>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,700;1,700&display=swap"
+    rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
+    rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries,typography"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            // Paleta Cristã
+            primary: "#5B9BD5", // Azul Celestial
+            'primary-dark': "#4A7FB8",
+            'primary-light': "#7DB3E8",
+            secondary: "#9370DB", // Roxo Real
+            'secondary-dark': "#7B5BBF",
+            'secondary-light': "#B399E8",
+            'accent-gold': "#DAA520", // Dourado
+            'accent-lilac': "#dcd0ff",
+            'bg-light': "#f5f2ed",
+            'bg-dark': "#102219",
+            'brand-dark': "#111814",
+          },
+          fontFamily: {
+            display: ["Inter", "sans-serif"],
+            serif: ["Playfair Display", "serif"],
+          },
+        },
+      },
+    }
+  </script>
+  <style>
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+
+    .fill-icon {
+      font-variation-settings: 'FILL' 1;
+    }
+  </style>
+  <link rel="stylesheet" href="/index.css">
+</head>
+
+<body class="font-display bg-bg-light dark:bg-bg-dark text-brand-dark dark:text-white transition-colors duration-300">
+  <div id="root"></div>
+  <script type="module" src="/index.tsx"></script>
+</body>
+
+</html>
