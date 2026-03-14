@@ -35,23 +35,24 @@ export interface PayerInfo {
  * Initiates a checkout session with Mercado Pago.
  * This function calls a Supabase Edge Function 'create-preference'.
  */
-export const initiateCheckout = async (items: PaymentItem[], payer?: PayerInfo) => {
+export const initiateCheckout = async (items: PaymentItem[], payer?: PayerInfo, orderId?: string) => {
     try {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) throw new Error('Usuário não autenticado');
 
         const currentOrigin = window.location.origin;
-        console.log('--- VERSION: paymentService v2.7 ---');
+        console.log('--- VERSION: paymentService v3.0 ---');
         console.log('Origin detectado:', currentOrigin);
-        console.log('Iniciando checkout via Edge Function (v2.7):', { items, userId: user.id, origin: currentOrigin });
+        console.log('Iniciando checkout via Edge Function (v3.0):', { items, userId: user.id, orderId, origin: currentOrigin });
 
         const { data, error } = await supabase.functions.invoke('create-payment-preference', {
             body: {
                 items,
                 payer: payer || { email: user.email },
                 userId: user.id,
+                orderId: orderId, // Pass the persistence ID
                 origin: currentOrigin,
-                v: '2.7'
+                v: '3.0'
             }
         });
 

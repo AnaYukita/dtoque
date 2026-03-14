@@ -26,14 +26,14 @@ export const generateEbookPDF = async (data: PDFData) => {
         height: 'auto',
         background: '#ffffff',
         color: '#000000',
-        padding: '60px 80px 30px 80px',
+        padding: '114px 76px 76px 114px', // ABNT: Superior 3cm, Direita 2cm, Inferior 2cm, Esquerda 3cm
         zIndex: '-9999',
         visibility: 'visible',
         pointerEvents: 'none',
         boxSizing: 'border-box',
-        fontFamily: "'Georgia', 'Times New Roman', serif",
+        fontFamily: "'Roboto', sans-serif",
         fontSize: '18px',
-        lineHeight: '1.6'
+        lineHeight: '1.5'
     });
     document.body.appendChild(stage);
 
@@ -65,15 +65,70 @@ export const generateEbookPDF = async (data: PDFData) => {
     let elements = flattenElements(tempDiv);
 
     // 4. Fase 1: Paginação Rápida (Calcula as páginas sem gerar PDF ainda)
-    const pxPageLimit = 1110;
+    // A4 total height at 800px width is ~1131px. 
+    // Content limit = 1131 - 76 (bottom padding of 2cm target) = 1055px.
+    const pxPageLimit = 1055;
     const pages: HTMLElement[][] = [];
     let currentPage: HTMLElement[] = [];
+    let isInsideSumario = false;
 
-    // Variáveis de limpeza para evitar estilos dark
+    // Variáveis de limpeza para evitar estilos dark, mas mantendo o tema claro premium
     const cleanEl = (el: HTMLElement) => {
         el.className = el.className.split(' ').filter(c => !c.startsWith('dark:')).join(' ');
-        el.style.color = '#000';
+
+        // Se não for um elemento com estilo específico (como blockquote), garantimos o contraste
+        if (!el.style.color && el.tagName !== 'BLOCKQUOTE' && !el.closest('blockquote')) {
+            el.style.color = '#333';
+        }
+
         el.style.backgroundColor = 'transparent';
+        if (!el.style.textAlign) el.style.textAlign = 'justify';
+        if (!el.style.lineHeight) el.style.lineHeight = '1.5';
+        if (!el.style.fontSize) el.style.fontSize = '18px';
+
+        // Estilos para Títulos Premium
+        if (['H1', 'H2', 'H3'].includes(el.tagName)) {
+            el.style.fontFamily = "'Playfair Display', serif";
+            el.style.color = '#4A7FB8'; // var(--primary-dark)
+            el.style.textAlign = 'center';
+            el.style.textIndent = '0';
+            el.style.marginTop = '2.5rem';
+            el.style.marginBottom = '1.5rem';
+        }
+
+        if (el.tagName === 'H1') {
+            el.style.fontSize = '2.5rem';
+            el.style.borderBottom = '2px solid #DAA520'; // var(--accent-gold)
+            el.style.paddingBottom = '1rem';
+            el.style.textTransform = 'uppercase';
+            el.style.fontWeight = 'bold';
+            el.style.marginTop = '0';
+        }
+
+        // Estilos para Citações (Blockquote)
+        if (el.tagName === 'BLOCKQUOTE') {
+            el.style.borderLeft = '4px solid #DAA520';
+            el.style.backgroundColor = '#fffdf5';
+            el.style.padding = '1.5rem';
+            el.style.margin = '2rem 0';
+            el.style.fontStyle = 'italic';
+            el.style.borderRadius = '0 1rem 1rem 0';
+            el.style.textIndent = '0';
+            el.style.color = '#555';
+        }
+
+        // Margens para parágrafos
+        if (el.tagName === 'P') {
+            if (!el.style.marginBottom) el.style.marginBottom = '16px';
+            const text = el.innerText.trim();
+            const isListItem = /^\d+[\.\s]/.test(text) || isInsideSumario;
+
+            if (isListItem) {
+                el.style.textIndent = '0';
+            } else {
+                el.style.textIndent = '1.25cm';
+            }
+        }
         if (el.tagName === 'IMG' || el.tagName === 'SVG') {
             el.style.maxWidth = '100%';
             el.style.height = 'auto';
@@ -88,10 +143,22 @@ export const generateEbookPDF = async (data: PDFData) => {
     contentContainer.innerHTML = '';
     for (let i = 0; i < elements.length; i++) {
         const el = elements[i].cloneNode(true) as HTMLElement;
+        const text = el.innerText.toUpperCase();
+
+        // Detecta se estamos entrando ou saindo do Sumário
+        if (text.includes('SUMÁRIO')) isInsideSumario = true;
+        else if (el.tagName === 'H1' && isInsideSumario) isInsideSumario = false;
+
         cleanEl(el);
 
         const isMainTitle = el.tagName === 'H1';
-        const shouldForceBreak = isMainTitle && contentContainer.children.length > 0;
+        const isSumarioTitle = text.includes('SUMÁRIO');
+
+        // Só força a quebra de página se:
+        // 1. For o título do Sumário (independente da altura)
+        // 2. For um H1 normal e a página já tiver conteúdo significativo
+        const currentContentHeight = stage.offsetHeight;
+        const shouldForceBreak = (isSumarioTitle && i > 0) || (isMainTitle && currentContentHeight > 800);
 
         if (shouldForceBreak) {
             pages.push([...currentPage]);
@@ -125,6 +192,24 @@ export const generateEbookPDF = async (data: PDFData) => {
         contentContainer.innerHTML = '';
         pages[i].forEach(el => contentContainer.appendChild(el));
 
+        // Adiciona Rodapé com Paginação
+        const footer = document.createElement('div');
+        footer.id = 'pdf-footer-pagination';
+        Object.assign(footer.style, {
+            position: 'absolute',
+            bottom: '30px',
+            left: '0',
+            width: '100%',
+            textAlign: 'center',
+            fontSize: '10pt',
+            fontFamily: "'Times New Roman', Times, serif",
+            color: '#666',
+            borderTop: '0.5px solid #eee',
+            paddingTop: '10px'
+        });
+        footer.innerText = `Página ${i + 1} de ${totalPages}`;
+        stage.appendChild(footer);
+
         // Aguarda micro-tempo para o navegador processar o DOM
         await new Promise(r => setTimeout(r, 30));
 
@@ -137,6 +222,7 @@ export const generateEbookPDF = async (data: PDFData) => {
             windowWidth: 800
         });
         stage.style.height = 'auto';
+        stage.removeChild(footer); // Remove para a próxima página
 
         const imgData = canvas.toDataURL('image/jpeg', 0.82);
         if (i > 0) doc.addPage();

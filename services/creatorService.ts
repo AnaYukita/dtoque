@@ -104,7 +104,7 @@ export const saveAiDraft = async (title: string, content: string, category: stri
                 book_id: book.id,
                 title: 'Capítulo 1: Introdução',
                 content_url: publicUrl,
-                content: content.substring(0, 1000),
+                content: content, // Save FULL content in database as fallback
                 order_index: 1
             });
 
@@ -140,6 +140,121 @@ export const saveAiDraft = async (title: string, content: string, category: stri
             await supabase.from('books').delete().eq('id', bookId);
         }
 
+        throw error;
+    }
+};
+
+export const updateAiDraft = async (bookId: string, title: string, content: string, coverData?: string | Blob, authorName?: string) => {
+    console.log('Starting updateAiDraft for:', bookId);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+        throw new Error('Você precisa estar logado para editar rascunhos.');
+    }
+
+    try {
+        // 1. Update book metadata
+        console.log('1. Updating book metadata...');
+        const { error: bookError } = await supabase
+            .from('books')
+            .update({
+                title,
+                author: authorName || (user.email?.split('@')[0] || 'Autor IA'),
+            })
+            .eq('id', bookId);
+
+        if (bookError) throw new Error(`Erro ao atualizar livro: ${bookError.message}`);
+
+        // 2. Handle Cover upload if provided
+        if (coverData) {
+            console.log('2. Updating cover...');
+            let coverBlob: Blob;
+            let ext = 'svg';
+            let contentType = 'image/svg+xml';
+
+            if (coverData instanceof Blob) {
+                coverBlob = coverData;
+                contentType = coverData.type;
+                if (contentType.includes('png')) ext = 'png';
+                else if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = 'jpg';
+                else if (contentType.includes('svg')) ext = 'svg';
+            } else {
+                coverBlob = new Blob([coverData], { type: 'image/svg+xml' });
+            }
+
+            const coverFileName = `${bookId}/cover.${ext}`;
+            await supabase.storage.from('ebook-contents').upload(coverFileName, coverBlob, {
+                contentType,
+                upsert: true
+            });
+
+            const { data: { publicUrl: coverUrl } } = supabase.storage.from('ebook-contents').getPublicUrl(coverFileName);
+            await supabase.from('books').update({ image_url: coverUrl }).eq('id', bookId);
+        }
+
+        // 3. Update Content in Storage
+        console.log('3. Updating HTML content in storage...');
+        const fileName = `${bookId}/capitulo_1.html`;
+        const blob = new Blob([content], { type: 'text/html' });
+
+        const { error: uploadError } = await supabase.storage
+            .from('ebook-contents')
+            .upload(fileName, blob, {
+                contentType: 'text/html',
+                upsert: true
+            });
+
+        if (uploadError) throw new Error(`Erro ao atualizar conteúdo: ${uploadError.message}`);
+
+        // 4. Update Chapter record
+        const { data: chapterData, error: chapterError } = await supabase
+            .from('chapters')
+            .update({
+                content: content, // Save FULL content in database as fallback
+                content_url: supabase.storage.from('ebook-contents').getPublicUrl(fileName).data.publicUrl
+            })
+            .eq('book_id', bookId)
+            .eq('order_index', 1)
+            .select();
+
+        if (chapterError || !chapterData || chapterData.length === 0) {
+            console.warn('Note: Chapter record update failed or did not exist, creating it now...');
+            const { data: { publicUrl } } = supabase.storage.from('ebook-contents').getPublicUrl(fileName);
+            const { error: insertError } = await supabase.from('chapters').insert({
+                book_id: bookId,
+                title: 'Capítulo 1: Conteúdo Atualizado',
+                content_url: publicUrl,
+                content: content,
+                order_index: 1
+            });
+            if (insertError) {
+                console.error('CRITICAL: Failed to create chapter record:', insertError);
+                throw new Error(`Erro de permissão (RLS) ao criar registro do capítulo: ${insertError.message}`);
+            }
+        }
+
+        // 5. Cleanup extra chapters to avoid duplicates if saving whole book as one
+        // If the user modified the whole book, we keep it as chapter 1 and remove others
+        const { error: deleteError } = await supabase
+            .from('chapters')
+            .delete()
+            .eq('book_id', bookId)
+            .gt('order_index', 1);
+        
+        if (deleteError) {
+            console.warn('Note: Failed to delete extra chapters (might be RLS):', deleteError.message);
+        }
+
+        // 6. Update ai_drafts if it exists (some old logic might use it)
+        try {
+            await supabase.from('ai_drafts').update({ content }).eq('book_id', bookId);
+        } catch (e) {
+            console.warn('ai_drafts update skipped (might not exist)');
+        }
+
+        console.log('updateAiDraft completed successfully for:', bookId);
+        return { success: true, id: bookId };
+    } catch (error: any) {
+        console.error('Failure in updateAiDraft:', error);
         throw error;
     }
 };
@@ -181,24 +296,117 @@ export const getDraftFullContent = async (contentUrl: string) => {
     }
 };
 
-export const deleteAiDraft = async (bookId: string) => {
-    // 0. Clear cart_items
-    await supabase.from('cart_items').delete().eq('book_id', bookId);
+export const getFullBookContent = async (bookId: string) => {
+    try {
+        // BUSCA RASCUNHO (Sumário/Prefácio)
+        const { data: draft } = await supabase.from('ai_drafts').select('content').eq('book_id', bookId).maybeSingle();
 
-    // 1. Clear linkage
-    await supabase.from('user_books').delete().eq('book_id', bookId);
+        // BUSCA CAPÍTULOS
+        const { data: chapters } = await supabase
+            .from('chapters')
+            .select('*')
+            .eq('book_id', bookId)
+            .order('order_index', { ascending: true });
 
-    // 2. Clear chapters
-    await supabase.from('chapters').delete().eq('book_id', bookId);
+        let combinedHTML = '';
+        
+        // PRIORITIZE CHAPTERS (New structure)
+        if (chapters && chapters.length > 0) {
+            for (const ch of chapters) {
+                try {
+                  if (ch.content_url) {
+                      console.log(`Fetching chapter content from: ${ch.content_url}`);
+                      // Cache-busting to avoid stale storage content
+                      const res = await fetch(`${ch.content_url}?t=${Date.now()}`);
+                      if (res.ok) {
+                        const fetched = await res.text();
+                        // Verify if fetched content is not just an error page
+                        if (fetched && !fetched.includes('<title>Supabase</title>') && !fetched.includes('{"error"')) {
+                          combinedHTML += fetched;
+                        } else {
+                          combinedHTML += ch.content || '';
+                        }
+                      } else {
+                        console.warn(`Fetch failed (status ${res.status}) for ${ch.content_url}. Using DB content.`);
+                        combinedHTML += ch.content || '';
+                      }
+                  } else {
+                      console.warn(`No content_url for chapter ${ch.id}. Using DB content.`);
+                      combinedHTML += ch.content || '';
+                  }
+                  // Add separator between chapters if needed (avoid it at the end)
+                  if (chapters.indexOf(ch) < chapters.length - 1) {
+                    combinedHTML += '<hr class="my-12 opacity-0" />';
+                  }
+                } catch (chErr) {
+                  console.warn(`Failed to fetch chapter ${ch.id}, using fallback content`, chErr);
+                  combinedHTML += ch.content || '';
+                }
+            }
+        } 
+        // FALLBACK TO AI_DRAFTS (Old structure / Preface)
+        else if (draft?.content) {
+            combinedHTML = draft.content;
+        }
 
-    // 3. Delete the book
-    const { error } = await supabase
-        .from('books')
-        .delete()
-        .eq('id', bookId);
-
-    if (error) {
-        console.error('Erro ao deletar rascunho:', error);
+        return combinedHTML;
+    } catch (error) {
+        console.error('Error fetching full book content:', error);
         throw error;
+    }
+};
+
+export const deleteAiDraft = async (bookId: string) => {
+    console.log('Starting cleanup for bookId:', bookId);
+
+    try {
+        // 1. Clear storage files in 'ebook-contents'
+        console.log('1. Clearing storage files...');
+        const { data: files, error: listError } = await supabase.storage
+            .from('ebook-contents')
+            .list(bookId);
+
+        if (listError) {
+            console.warn('Could not list files for deletion:', listError.message);
+        } else if (files && files.length > 0) {
+            const pathsToDelete = files.map(f => `${bookId}/${f.name}`);
+            const { error: deleteError } = await supabase.storage
+                .from('ebook-contents')
+                .remove(pathsToDelete);
+
+            if (deleteError) {
+                console.error('Error deleting storage files:', deleteError.message);
+            } else {
+                console.log(`Deleted ${pathsToDelete.length} files from storage.`);
+            }
+        }
+
+        // 2. Clear database records
+        console.log('2. Clearing database records...');
+
+        // 2.0 Clear cart_items
+        await supabase.from('cart_items').delete().eq('book_id', bookId);
+
+        // 2.1 Clear linkage
+        await supabase.from('user_books').delete().eq('book_id', bookId);
+
+        // 2.2 Clear chapters
+        await supabase.from('chapters').delete().eq('book_id', bookId);
+
+        // 2.3 Delete the book
+        const { error } = await supabase
+            .from('books')
+            .delete()
+            .eq('id', bookId);
+
+        if (error) {
+            console.error('Erro ao deletar rascunho no banco:', error);
+            throw error;
+        }
+
+        console.log('Cleanup completed successfully for:', bookId);
+    } catch (err) {
+        console.error('Failed to fully delete AI draft:', err);
+        throw err;
     }
 };

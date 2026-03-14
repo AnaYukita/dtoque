@@ -301,6 +301,14 @@ const Library: React.FC = () => {
                       >
                         Ler
                       </Link>
+                      {user?.email === 'sofaixinhas@gmail.com' && (
+                        <Link
+                          to={`/creator?id=${item.books.id}`}
+                          className="bg-orange-500 text-white px-4 py-2 rounded-full text-xs font-bold uppercase tracking-widest w-24 flex items-center justify-center"
+                        >
+                          Editar
+                        </Link>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

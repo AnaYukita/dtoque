@@ -11,19 +11,22 @@ serve(async (req: Request) => {
 
     try {
         const body = await req.json()
-        const { items, payer, userId } = body
+        const { items, payer, userId, orderId } = body
 
-        // --- DEFENSIVE ORIGIN HANDLING (v2.7) ---
+        // --- DEFENSIVE ORIGIN HANDLING (v3.0) ---
         let origin = (body.origin || req.headers.get('origin') || 'http://localhost:3000').trim();
         if (origin.length < 5) origin = 'http://localhost:3000';
         origin = origin.replace(/\/+$/, ''); // Remove trailing slashes
 
-        console.log(`[PAGAMENTO v2.8.2-final-check] Usando Origin: ${origin}`);
+        console.log(`[PAGAMENTO v3.0] Usando Origin: ${origin}, OrderId: ${orderId}`);
 
         const accessToken = Deno.env.get("MP_ACCESS_TOKEN")
         if (!accessToken) return new Response(JSON.stringify({ error: "Token não configurado." }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 })
 
-        // No v2.7 desabilitamos o auto_return para garantir que o pagamento não trave por causa de URLs de localhost.
+        // No v3.0 usamos notification_url para processamento assíncrono
+        const projectUrl = "https://ajnioawafsutcptgfuaq.supabase.co";
+        const notificationUrl = `${projectUrl}/functions/v1/mercado-pago-webhook`;
+
         const backUrls = {
             success: `${origin}/?payment_status=success`,
             failure: `${origin}/?payment_status=failure`,
@@ -67,7 +70,8 @@ serve(async (req: Request) => {
                 } : {})
             },
             back_urls: backUrls,
-            external_reference: String(userId),
+            notification_url: notificationUrl,
+            external_reference: String(orderId || userId),
             payment_methods: {
                 excluded_payment_types: [],
                 excluded_payment_methods: [],

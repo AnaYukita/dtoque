@@ -1,7 +1,98 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { improvePrompt, generateFullEbook } from '../services/geminiService';
-import { saveAiDraft, getUserDrafts, deleteAiDraft, getDraftFullContent } from '../services/creatorService';
-import { Loader2, History, Trash2, FileText } from 'lucide-react';
+import { saveAiDraft, getUserDrafts, deleteAiDraft, getDraftFullContent, updateAiDraft, getFullBookContent } from '../services/creatorService';
+import { generateEbookPDF } from '../services/pdfService';
+import { Loader2, History, Trash2, FileText, PlusCircle, Heading1, Heading2, Bold, Italic, Underline as UnderlineIcon, AlignLeft, AlignCenter, AlignRight, AlignJustify, List, ListOrdered, Quote, RotateCcw, Scissors, FileDown } from 'lucide-react';
+import { supabase } from '../services/supabaseClient';
+import { useEditor, EditorContent, Node, Extension, mergeAttributes } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Heading from '@tiptap/extension-heading';
+import Placeholder from '@tiptap/extension-placeholder';
+import Underline from '@tiptap/extension-underline';
+import TextAlign from '@tiptap/extension-text-align';
+
+const PageBreak = Node.create({
+  name: 'pageBreak',
+  group: 'block',
+  selectable: true,
+  draggable: true,
+  atom: true,
+
+  parseHTML() {
+    return [
+      { tag: 'div.page-break' },
+      { tag: 'hr.page-break' },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { class: 'page-break' })];
+  },
+
+  addCommands() {
+    return {
+      setPageBreak: () => ({ chain }) => {
+        return chain().focus().insertContent({ type: this.name }).run();
+      },
+    };
+  },
+});
+
+const Spacing = Extension.create({
+  name: 'spacing',
+
+  addOptions() {
+    return {
+      types: ['paragraph', 'heading'],
+      defaultLineHeight: '1.5',
+      defaultParagraphSpacing: '16px',
+    };
+  },
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: this.options.types,
+        attributes: {
+          lineHeight: {
+            default: this.options.defaultLineHeight,
+            parseHTML: element => element.getAttribute('data-line-height') || element.style.lineHeight || this.options.defaultLineHeight,
+            renderHTML: attributes => {
+              if (attributes.lineHeight === this.options.defaultLineHeight) return {};
+              return { 
+                'data-line-height': attributes.lineHeight,
+                style: `line-height: ${attributes.lineHeight}`
+              };
+            },
+          },
+          paragraphSpacing: {
+            default: this.options.defaultParagraphSpacing,
+            parseHTML: element => element.getAttribute('data-paragraph-spacing') || element.style.marginBottom || this.options.defaultParagraphSpacing,
+            renderHTML: attributes => {
+              if (attributes.paragraphSpacing === this.options.defaultParagraphSpacing) return {};
+              return { 
+                'data-paragraph-spacing': attributes.paragraphSpacing,
+                style: `margin-bottom: ${attributes.paragraphSpacing}`
+              };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      setLineHeight: (value: string) => ({ commands }) => {
+        return this.options.types.every(type => commands.updateAttributes(type, { lineHeight: value }));
+      },
+      setParagraphSpacing: (value: string) => ({ commands }) => {
+        return this.options.types.every(type => commands.updateAttributes(type, { paragraphSpacing: value }));
+      },
+    };
+  },
+});
 
 const Creator: React.FC = () => {
   const [theme, setTheme] = useState('');
@@ -23,9 +114,54 @@ const Creator: React.FC = () => {
   const [manualCoverFile, setManualCoverFile] = useState<File | null>(null);
   const [manualCoverPreview, setManualCoverPreview] = useState<string | null>(null);
   const [author, setAuthor] = useState('');
-  const version = "v1.7 - Pseudonyms"; // Tag de verificação
+  const version = "v1.15 - Persistence Fix"; // Tag de verificação
   const ebookContentRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        horizontalRule: false,
+        heading: false, // Disable default heading (with input rules)
+      }),
+      Heading.configure({
+        levels: [1, 2],
+      }).extend({
+        // This is a common way to disable input rules in Tiptap
+        addInputRules() {
+          return [];
+        },
+      }),
+      PageBreak,
+      Spacing,
+      Underline,
+      TextAlign.configure({
+        types: ['heading', 'paragraph'],
+      }),
+      Placeholder.configure({
+        placeholder: 'Comece a escrever seu e-book aqui...',
+      }),
+    ],
+    content: content,
+    onUpdate: ({ editor }) => {
+      const html = editor.getHTML();
+      if (html !== content) {
+        setContent(html);
+      }
+    },
+    editorProps: {
+      attributes: {
+        class: 'focus:outline-none min-h-[1100px] w-full text-zinc-900 dark:text-zinc-100'
+      }
+    }
+  });
+
+  // Sync content from outside (when loading drafts)
+  useEffect(() => {
+    if (editor && content && content !== editor.getHTML()) {
+      editor.commands.setContent(content, false); // false = don't trigger update immediately to prevent loops
+    }
+  }, [content, editor]);
 
   // Helper to detect if content is likely HTML
   const isHtml = (text: string) => /<[a-z][\s\S]*>/i.test(text);
@@ -39,9 +175,147 @@ const Creator: React.FC = () => {
       .join('');
   };
 
-  React.useEffect(() => {
+  // Helper to prepare a KDP-friendly HTML with TOC
+  const prepareKdpHtml = (title: string, rawContent: string, authorName: string) => {
+    const htmlContent = processTextToHtml(rawContent);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${htmlContent}</div>`, 'text/html');
+    // 0. Convert data-attributes from editor back to inline styles for the export
+    const container = doc.body.firstChild as HTMLElement;
+    container.querySelectorAll('[data-line-height]').forEach(el => {
+      const lh = (el as HTMLElement).getAttribute('data-line-height');
+      if (lh) (el as HTMLElement).style.lineHeight = lh;
+      (el as HTMLElement).removeAttribute('data-line-height');
+    });
+    container.querySelectorAll('[data-paragraph-spacing]').forEach(el => {
+      const ps = (el as HTMLElement).getAttribute('data-paragraph-spacing');
+      if (ps) (el as HTMLElement).style.marginBottom = ps;
+      (el as HTMLElement).removeAttribute('data-paragraph-spacing');
+    });
+
+    // 1. Add IDs to all H1 and H2 tags for linking
+    const headers = Array.from(container.querySelectorAll('h1, h2'));
+    const tocItems: { text: string; id: string; level: number }[] = [];
+
+    headers.forEach((header, index) => {
+      const id = `section-${index}`;
+      header.setAttribute('id', id);
+      tocItems.push({
+        text: header.textContent || '',
+        id: id,
+        level: header.tagName === 'H1' ? 1 : 2
+      });
+    });
+
+    // 2. Generate TOC HTML using standard <nav> for KDP
+    let tocHtml = `
+      <nav id="toc" style="page-break-after: always; margin-bottom: 50px;">
+        <h1 style="text-align: center;">Sumário</h1>
+        <ul style="list-style: none; padding: 0; line-height: 1.8;">
+    `;
+
+    tocItems.forEach(item => {
+      const margin = item.level === 1 ? '0' : '20px';
+      const weight = item.level === 1 ? 'bold' : 'normal';
+      tocHtml += `<li style="margin-left: ${margin}; font-weight: ${weight};"><a href="#${item.id}" style="text-decoration: none; color: inherit;">${item.text}</a></li>`;
+    });
+
+    tocHtml += `</ul></nav>`;
+
+    // 2.1 Add Landmarks for Kindle "Go To" menu
+    const landmarksHtml = `
+      <nav id="landmarks" style="display:none;">
+        <ol>
+            <li><a href="#toc">Sumário</a></li>
+            <li><a href="#section-0">Início</a></li>
+        </ol>
+      </nav>
+    `;
+
+    // 3. Final Wrap
+    const finalHtml = `
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>${title}</title>
+    <style>
+        body { font-family: 'Georgia', serif; color: #333; max-width: 800px; margin: 0 auto; padding: 20px; }
+        h1 { text-align: center; margin-top: 50px; page-break-before: always; }
+        h2 { margin-top: 30px; border-bottom: 1px solid #eee; padding-bottom: 5px; page-break-before: auto; }
+        p { text-align: justify; }
+        blockquote { font-style: italic; border-left: 4px solid #ccc; padding-left: 20px; margin: 20px 0; color: #666; }
+        .toc-container { margin-bottom: 50px; }
+        .author-page { text-align: center; margin-top: 100px; page-break-after: always; }
+        .page-break { page-break-after: always; visibility: hidden; height: 1px; margin: 0; padding: 0; }
+        @media print { .page-break { page-break-after: always; } }
+    </style>
+</head>
+<body>
+    ${landmarksHtml}
+    
+    <div class="author-page">
+        <h1 style="font-size: 3em; margin-bottom: 0;">${title}</h1>
+        <p style="font-size: 1.2em; color: #666;">Por ${authorName || 'Autor Desconhecido'}</p>
+    </div>
+
+    ${tocHtml}
+
+    <div class="book-content">
+        ${container.innerHTML}
+    </div>
+</body>
+</html>
+    `;
+    return finalHtml;
+  };
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const editId = searchParams.get('id');
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    const checkAdmin = async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user && user.email === 'sofaixinhas@gmail.com') {
+        setIsAdmin(true);
+      }
+    };
+    checkAdmin();
     fetchDrafts();
-  }, []);
+    if (editId) {
+      loadExistingBook(editId);
+    }
+  }, [editId]);
+
+  const loadExistingBook = async (id: string) => {
+    setLoading(true);
+    try {
+      // 1. Get metadata
+      const { data: book, error: bookError } = await supabase.from('books').select('*').eq('id', id).single();
+      if (bookError) throw bookError;
+
+      setTheme(book.title);
+      setAuthor(book.author || '');
+      setCover(book.image_url);
+
+      // 2. Get full content
+      console.log('Fetching full book content for id:', id);
+      const fullContent = await getFullBookContent(id);
+      setContent(fullContent);
+      setEditing(true); // Auto-enable edit mode when loading existing
+    } catch (err: any) {
+      if (err.name === 'AbortError' || err.message?.includes('aborted')) {
+        console.warn('Loading aborted (likely due to re-render):', err);
+        return;
+      }
+      console.error('CRITICAL ERROR loading book for edit:', err);
+      alert(`Erro ao carregar livro para edição: ${err.message || 'Erro de conexão'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const fetchDrafts = async () => {
     setLoadingDrafts(true);
@@ -76,33 +350,70 @@ const Creator: React.FC = () => {
 
 
 
-  const handleSave = async () => {
-    if (!content || saving) return;
+  const handleSave = async (silent: boolean = false) => {
+    // NUCLEAR: Get content directly from editor or textarea fallback
+    let currentContent = editor ? editor.getHTML() : '';
+    if (!currentContent || currentContent === '<p></p>') {
+      currentContent = content; // Fallback to state if editor is not initialized
+    }
+    
+    if (!currentContent || currentContent === '<p></p>') {
+      if (!silent) alert('O conteúdo está vazio. Escreva algo antes de salvar.');
+      return;
+    }
+
+    // AUDIT LOG
+    console.log('--- SAVE PAYLOAD AUDIT v1.14 ---');
+    console.log('Book ID:', editId);
+    console.log('Content Length:', currentContent.length);
+    console.log('Content Preview:', currentContent.substring(0, 100) + '...');
+    
     setSaving(true);
     try {
-      // Prioritize manual cover file if in manual mode, otherwise use AI cover
       const coverData = creatorMode === 'manual' ? (manualCoverFile || cover) : cover;
 
-      await saveAiDraft(
-        theme || 'Livro sem título',
-        processTextToHtml(content),
-        creatorMode === 'manual' ? 'Livros Cristãos' : 'Devocionais',
-        coverData || undefined,
-        author
-      );
-
-      if (creatorMode === 'manual') {
-        setManualCoverPreview(null);
-        setManualCoverFile(null);
+      if (editId) {
+        console.log('Updating existing book...');
+        await updateAiDraft(
+          editId,
+          theme || 'Livro sem título',
+          currentContent,
+          coverData || undefined,
+          author
+        );
+        if (!silent) alert('E-book atualizado com sucesso!');
+      } else {
+        console.log('Saving new book...');
+        const book = await saveAiDraft(
+          theme || 'Livro sem título',
+          currentContent,
+          creatorMode === 'manual' ? 'Livros Cristãos' : 'Devocionais',
+          coverData || undefined,
+          author
+        );
+        if (book?.id) {
+          setSearchParams({ id: book.id });
+        }
+        if (!silent) alert('E-book salvo com sucesso na sua biblioteca!');
       }
 
-      alert('E-book salvo com sucesso na sua biblioteca!');
       fetchDrafts();
     } catch (err: any) {
-      console.error(err);
-      alert(`Erro ao salvar e-book: ${err.message || 'Erro desconhecido'}`);
+      console.error('CRITICAL SAVE ERROR:', err);
+      if (!silent) alert(`Erro crítico ao salvar: ${err.message || 'Erro desconhecido'}`);
+      throw err; // Re-throw to handle in handleFinishEditing
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleFinishEditing = async () => {
+    try {
+      await handleSave(true);
+      setEditing(false);
+    } catch (err) {
+      console.error('Failed to save during finish editing:', err);
+      alert('Não foi possível salvar as alterações antes de fechar. Verifique sua conexão.');
     }
   };
 
@@ -155,6 +466,7 @@ const Creator: React.FC = () => {
       }
 
       setCover(draft.image_url);
+      setSearchParams({ id: draft.id });
       setProgress(100);
     } catch (err: any) {
       console.error(err);
@@ -176,13 +488,33 @@ const Creator: React.FC = () => {
   };
 
   const handleExport = () => {
-    const finalContent = processTextToHtml(content);
-    const blob = new Blob([finalContent], { type: 'text/html' });
+    const finalHtml = prepareKdpHtml(theme, content, author);
+    const blob = new Blob([finalHtml], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${theme.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.html`;
     a.click();
+  };
+
+  const handleExportPDF = async () => {
+    if (!content) return;
+    try {
+      setExporting(true);
+      await generateEbookPDF({
+        title: theme || 'Livro sem título',
+        content: content,
+        author: author,
+        onProgress: (cur, tot) => setProgress(Math.floor((cur / tot) * 100))
+      });
+      alert('PDF gerado com sucesso!');
+    } catch (err: any) {
+      console.error(err);
+      alert('Erro ao gerar PDF: ' + err.message);
+    } finally {
+      setExporting(false);
+      setProgress(0);
+    }
   };
 
   const handleGenerate = async () => {
@@ -236,6 +568,21 @@ const Creator: React.FC = () => {
                 Modo Manual
               </button>
             </div>
+            {editId && (
+              <button
+                onClick={() => {
+                  setSearchParams({});
+                  setTheme('');
+                  setContent('');
+                  setAuthor('');
+                  setCover(null);
+                }}
+                className="w-full py-2 mb-4 border border-primary/20 bg-primary/5 text-primary rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center justify-center gap-2 hover:bg-primary/10"
+              >
+                <PlusCircle size={14} />
+                Novo E-book
+              </button>
+            )}
           </div>
 
           <div className="space-y-6">
@@ -424,14 +771,25 @@ const Creator: React.FC = () => {
             </h1>
           </div>
           <div className="flex items-center gap-4">
-            <button
-              onClick={handleSave}
-              disabled={!content || saving || loading}
-              className={`flex items-center gap-2 px-4 py-2 border border-primary/20 bg-primary/5 text-primary rounded-lg text-sm font-bold transition-all hover:bg-primary/20 shadow-sm disabled:opacity-50`}
-            >
-              <span className="material-symbols-outlined text-[18px]">{saving ? 'sync' : 'cloud_upload'}</span>
-              {saving ? 'Salvando...' : 'Salvar na Biblioteca'}
-            </button>
+            {isAdmin && content && (
+              <button
+                onClick={() => setEditing(!editing)}
+                className={`flex items-center gap-2 px-4 py-2 border rounded-lg text-sm font-bold transition-all shadow-sm ${editing ? 'bg-orange-500/10 border-orange-500/30 text-orange-600' : 'border-primary/20 bg-primary/5 text-primary hover:bg-primary/20'}`}
+              >
+                <span className="material-symbols-outlined text-[18px]">{editing ? 'visibility' : 'edit'}</span>
+                {editing ? 'Visualizar' : 'Editar Conteúdo'}
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                onClick={handleSave}
+                disabled={!content || saving || loading}
+                className={`flex items-center gap-2 px-4 py-2 border border-primary/20 bg-primary/5 text-primary rounded-lg text-sm font-bold transition-all hover:bg-primary/20 shadow-sm disabled:opacity-50`}
+              >
+                <span className="material-symbols-outlined text-[18px]">{saving ? 'sync' : 'cloud_upload'}</span>
+                {saving ? 'Salvando...' : 'Salvar na Biblioteca'}
+              </button>
+            )}
             <button
               onClick={handleExport}
               disabled={!content || exporting}
@@ -440,6 +798,15 @@ const Creator: React.FC = () => {
             >
               <span className="material-symbols-outlined text-[18px]">{exporting ? 'sync' : 'html'}</span>
               {exporting ? '...' : 'HTML'}
+            </button>
+            <button
+              onClick={handleExportPDF}
+              disabled={!content || exporting}
+              className={`flex items-center gap-2 px-4 py-2 bg-brand-dark text-white rounded-lg text-sm font-bold transition-all hover:bg-black shadow-lg disabled:opacity-50`}
+              title="Exportar como PDF Profissional"
+            >
+              <FileDown size={18} />
+              {exporting ? 'Gerando...' : 'PDF'}
             </button>
           </div>
         </div>
@@ -471,22 +838,412 @@ const Creator: React.FC = () => {
               </div>
             )}
             {content && (
-              <article className="ebook-premium max-w-none bg-white p-1">
-                {(manualCoverPreview || cover) && (
-                  <div className="mb-20 flex justify-center bg-white page-break">
-                    <div
-                      className="w-full max-w-[550px] aspect-[2/3] shadow-2xl overflow-hidden border border-gray-100"
+              editing ? (
+                <div className="flex flex-col gap-4 h-full min-h-[1414px]">
+                  <div className="flex items-center justify-between px-4 py-2 bg-orange-50 dark:bg-orange-900/10 border border-orange-200 dark:border-orange-900/30 rounded-xl">
+                    <div className="flex items-center gap-2 text-orange-700 dark:text-orange-400 font-bold text-xs uppercase tracking-wider">
+                      <span className="material-symbols-outlined text-[18px]">edit_note</span>
+                      Modo de Edição Direta (HTML/Texto)
+                    </div>
+                    <button
+                      onClick={handleFinishEditing}
+                      disabled={saving}
+                      className="flex items-center gap-2 text-[10px] font-black uppercase text-orange-600 hover:underline disabled:opacity-50"
                     >
-                      {((manualCoverPreview || cover || '').startsWith('<svg') || (manualCoverPreview || cover || '').startsWith('<?xml') || (manualCoverPreview || cover || '').startsWith('<div')) ? (
-                        <div className="w-full h-full [&_svg]:w-full [&_svg]:h-full" dangerouslySetInnerHTML={{ __html: (manualCoverPreview || cover || '') }} />
-                      ) : (
-                        <img src={(manualCoverPreview || cover || '')} className="w-full h-full object-cover" alt="Capa do E-book" />
-                      )}
+                      {saving && <Loader2 className="size-3 animate-spin" />}
+                      {saving ? 'Salvando...' : 'Concluir Edição'}
+                    </button>
+                  </div>
+                  <div className="flex-1 w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden flex flex-col min-h-[1200px]">
+                    <style>{`
+                      .tiptap-paper-editor {
+                        flex: 1;
+                        display: flex;
+                        flex-direction: column;
+                        background: #94a3b8; /* Desk background */
+                        padding: 40px 0;
+                        overflow-y: auto;
+                        scroll-behavior: smooth;
+                        position: relative;
+                      }
+
+                      .tiptap-paper-editor .ProseMirror {
+                        background: #ffffff; /* Solid white paper */
+                        background-image: repeating-linear-gradient(
+                          transparent,
+                          transparent 1122px,
+                          #cbd5e1 1122px,
+                          #cbd5e1 1123px
+                        );
+                        width: 100%;
+                        max-width: 816px;
+                        min-height: 1123px;
+                        margin: 0 auto;
+                        padding: 96px; /* Professional margins */
+                        font-family: 'Times New Roman', Georgia, serif;
+                         line-height: 1.5; /* Default controlled by extension */
+                        color: #1a1a1a;
+                        outline: none;
+                        z-index: 1;
+                        position: relative;
+                        text-align: left;
+                        box-shadow: 0 0 40px rgba(0,0,0,0.15); /* Paper depth */
+                        border: 1px solid #e2e8f0;
+                      }
+
+                      .tiptap-paper-editor .ProseMirror p {
+                        margin-top: 0;
+                        margin-bottom: 16px; /* Default controlled by extension */
+                      }
+
+                      .tiptap-paper-editor .ProseMirror h1 { font-size: 2.25em; font-weight: 800; margin-bottom: 0.5em; line-height: 1.1; }
+                      .tiptap-paper-editor .ProseMirror h2 { font-size: 1.5em; font-weight: 700; margin-top: 1.5em; margin-bottom: 0.5em; line-height: 1.2; }
+                      
+                      .tiptap-paper-editor .ProseMirror blockquote {
+                        border-left: 4px solid #cbd5e1;
+                        padding-left: 1.5rem;
+                        font-style: italic;
+                        color: #475569;
+                        margin: 1.5rem 0;
+                      }
+
+                      .tiptap-paper-editor .ProseMirror ul, 
+                      .tiptap-paper-editor .ProseMirror ol {
+                        padding-left: 1.5rem;
+                        margin-bottom: 1rem;
+                      }
+
+                      .tiptap-paper-editor .ProseMirror ul { list-style-type: disc; }
+                      .tiptap-paper-editor .ProseMirror ol { list-style-type: decimal; }
+                      
+                      .editor-ruler {
+                        position: sticky;
+                        top: 0;
+                        z-index: 10;
+                        height: 40px;
+                        background: #f8fafc;
+                        border-bottom: 1px solid #cbd5e1;
+                        display: flex;
+                        align-items: flex-end;
+                        justify-content: center;
+                        pointer-events: none;
+                        opacity: 0.8;
+                      }
+
+                      .ruler-marks {
+                        width: 816px;
+                        height: 20px;
+                        display: flex;
+                        border-left: 1px solid #94a3b8;
+                        border-right: 1px solid #94a3b8;
+                        position: relative;
+                        background: white;
+                      }
+
+                      .ruler-marks::after {
+                        content: '0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18 19 20 21';
+                        font-family: monospace;
+                        font-size: 8px;
+                        color: #94a3b8;
+                        letter-spacing: 28px;
+                        position: absolute;
+                        bottom: 2px;
+                        left: 5px;
+                      }
+
+                      .dark .tiptap-paper-editor { background: #0f172a; }
+                      .dark .tiptap-paper-editor .ProseMirror { 
+                        background: #1e293b; 
+                        background-image: repeating-linear-gradient(
+                          transparent,
+                          transparent 1122px,
+                          #334155 1122px,
+                          #334155 1123px
+                        );
+                        color: #f1f5f9; 
+                        border-color: #334155; 
+                        box-shadow: 0 0 40px rgba(0,0,0,0.5); 
+                      }
+                      .dark .editor-ruler { background: #0f172a; border-color: #1e293b; }
+                      .dark .ruler-marks { background: #1e293b; color: #4a5568; }
+
+                      /* Manual Page Break - Physical Separation style */
+                      .tiptap-paper-editor .ProseMirror .page-break {
+                        border: none;
+                        border-top: 1px solid #cbd5e1;
+                        border-bottom: 2px solid #64748b;
+                        height: 48px; 
+                        background: #94a3b8; 
+                        margin: 64px -96px; 
+                        position: relative;
+                        cursor: default;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                      }
+                      .tiptap-paper-editor .ProseMirror .page-break::after {
+                        content: '✂️ QUEBRA MANUAL';
+                        font-family: sans-serif;
+                        font-size: 9px;
+                        font-weight: 900;
+                        color: #fff;
+                        background: #64748b;
+                        padding: 2px 10px;
+                        border-radius: 4px;
+                      }
+                      .dark .tiptap-paper-editor .ProseMirror .page-break {
+                        background: #1e293b;
+                        border-color: #334155;
+                      }
+                      .editor-toolbar {
+                        display: flex;
+                        gap: 8px;
+                        padding: 8px 16px;
+                        background: white;
+                        border-bottom: 1px solid #ddd;
+                        position: sticky;
+                        top: 0;
+                        z-index: 10;
+                        flex-wrap: wrap;
+                      }
+                      .dark .editor-toolbar {
+                        background: #1a1a1a;
+                        border-bottom: 1px solid #333;
+                      }
+                      .toolbar-btn {
+                        padding: 6px;
+                        border-radius: 4px;
+                        color: #666;
+                        transition: all 0.2s;
+                      }
+                      .dark .toolbar-btn {
+                        color: #aaa;
+                      }
+                      .toolbar-btn:hover {
+                        background: #f0f0f0;
+                        color: #333;
+                      }
+                      .dark .toolbar-btn:hover {
+                        background: #333;
+                        color: #fff;
+                      }
+                      .toolbar-btn.is-active {
+                        background: #eef2f1;
+                        color: #1a1a1a;
+                        font-weight: bold;
+                      }
+                      .dark .toolbar-btn.is-active {
+                        background: #2a3a35;
+                        color: #7ab39a;
+                      }
+                      .tiptap-paper-editor .ProseMirror [data-line-height="1.0"] { line-height: 1.0; }
+                      .tiptap-paper-editor .ProseMirror [data-line-height="1.15"] { line-height: 1.15; }
+                      .tiptap-paper-editor .ProseMirror [data-line-height="1.5"] { line-height: 1.5; }
+                      .tiptap-paper-editor .ProseMirror [data-line-height="2.0"] { line-height: 2.0; }
+
+                      .tiptap-paper-editor .ProseMirror [data-paragraph-spacing="0px"] { margin-bottom: 0px; }
+                      .tiptap-paper-editor .ProseMirror [data-paragraph-spacing="8px"] { margin-bottom: 8px; }
+                      .tiptap-paper-editor .ProseMirror [data-paragraph-spacing="16px"] { margin-bottom: 16px; }
+                      .tiptap-paper-editor .ProseMirror [data-paragraph-spacing="24px"] { margin-bottom: 24px; }
+                      .tiptap-paper-editor .ProseMirror [data-paragraph-spacing="32px"] { margin-bottom: 32px; }
+                    `}</style>
+
+                    <div className="editor-toolbar flex-wrap gap-y-2">
+                      {/* Font Styles */}
+                      <div className="flex gap-1 items-center bg-gray-50 dark:bg-gray-800/50 p-1 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <button
+                          onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
+                          className={`toolbar-btn ${editor?.isActive('heading', { level: 1 }) ? 'is-active' : ''}`}
+                          title="Título 1"
+                        >
+                          <Heading1 size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
+                          className={`toolbar-btn ${editor?.isActive('heading', { level: 2 }) ? 'is-active' : ''}`}
+                          title="Título 2"
+                        >
+                          <Heading2 size={18} />
+                        </button>
+                      </div>
+
+                      <div className="flex gap-1 items-center bg-gray-50 dark:bg-gray-800/50 p-1 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <button
+                          onClick={() => editor?.chain().focus().toggleBold().run()}
+                          className={`toolbar-btn ${editor?.isActive('bold') ? 'is-active' : ''}`}
+                          title="Negrito (Ctrl+B)"
+                        >
+                          <Bold size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().toggleItalic().run()}
+                          className={`toolbar-btn ${editor?.isActive('italic') ? 'is-active' : ''}`}
+                          title="Itálico (Ctrl+I)"
+                        >
+                          <Italic size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().toggleUnderline().run()}
+                          className={`toolbar-btn ${editor?.isActive('underline') ? 'is-active' : ''}`}
+                          title="Sublinhado (Ctrl+U)"
+                        >
+                          <UnderlineIcon size={18} />
+                        </button>
+                      </div>
+
+                      {/* Alignment */}
+                      <div className="flex gap-1 items-center bg-gray-50 dark:bg-gray-800/50 p-1 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <button
+                          onClick={() => editor?.chain().focus().setTextAlign('left').run()}
+                          className={`toolbar-btn ${editor?.isActive({ textAlign: 'left' }) ? 'is-active' : ''}`}
+                          title="Alinhar à Esquerda"
+                        >
+                          <AlignLeft size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().setTextAlign('center').run()}
+                          className={`toolbar-btn ${editor?.isActive({ textAlign: 'center' }) ? 'is-active' : ''}`}
+                          title="Centralizar"
+                        >
+                          <AlignCenter size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().setTextAlign('right').run()}
+                          className={`toolbar-btn ${editor?.isActive({ textAlign: 'right' }) ? 'is-active' : ''}`}
+                          title="Alinhar à Direita"
+                        >
+                          <AlignRight size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().setTextAlign('justify').run()}
+                          className={`toolbar-btn ${editor?.isActive({ textAlign: 'justify' }) ? 'is-active' : ''}`}
+                          title="Justificar"
+                        >
+                          <AlignJustify size={18} />
+                        </button>
+                      </div>
+
+                      {/* Spacing */}
+                      <div className="flex gap-1 items-center bg-gray-50 dark:bg-gray-800/50 p-1 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <div className="flex flex-col px-1">
+                          <span className="text-[8px] uppercase font-bold text-gray-400">Linha</span>
+                          <select
+                            className="bg-transparent text-[10px] font-bold text-gray-600 dark:text-gray-400 focus:outline-none cursor-pointer"
+                            onChange={(e) => (editor as any)?.commands.setLineHeight(e.target.value)}
+                            value={editor?.getAttributes('paragraph').lineHeight || editor?.getAttributes('heading').lineHeight || '1.5'}
+                          >
+                            <option value="1.0">1.0</option>
+                            <option value="1.15">1.15</option>
+                            <option value="1.5">1.5</option>
+                            <option value="2.0">2.0</option>
+                          </select>
+                        </div>
+                        <div className="w-[1px] h-4 bg-gray-300 dark:bg-gray-700 mx-1" />
+                        <div className="flex flex-col px-1">
+                          <span className="text-[8px] uppercase font-bold text-gray-400">Parágrafo</span>
+                          <select
+                            className="bg-transparent text-[10px] font-bold text-gray-600 dark:text-gray-400 focus:outline-none cursor-pointer"
+                            onChange={(e) => (editor as any)?.commands.setParagraphSpacing(e.target.value)}
+                            value={editor?.getAttributes('paragraph').paragraphSpacing || editor?.getAttributes('heading').paragraphSpacing || '16px'}
+                          >
+                            <option value="0px">0px</option>
+                            <option value="8px">8px</option>
+                            <option value="16px">16px</option>
+                            <option value="24px">24px</option>
+                            <option value="32px">32px</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Lists & Others */}
+                      <div className="flex gap-1 items-center bg-gray-50 dark:bg-gray-800/50 p-1 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <button
+                          onClick={() => editor?.chain().focus().toggleBulletList().run()}
+                          className={`toolbar-btn ${editor?.isActive('bulletList') ? 'is-active' : ''}`}
+                          title="Tópicos"
+                        >
+                          <List size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+                          className={`toolbar-btn ${editor?.isActive('orderedList') ? 'is-active' : ''}`}
+                          title="Lista Numerada"
+                        >
+                          <ListOrdered size={18} />
+                        </button>
+                        <button
+                          onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+                          className={`toolbar-btn ${editor?.isActive('blockquote') ? 'is-active' : ''}`}
+                          title="Citação"
+                        >
+                          <Quote size={18} />
+                        </button>
+                      </div>
+
+                      <button
+                        onClick={() => (editor as any)?.commands.setPageBreak()}
+                        className="toolbar-btn bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800 font-bold flex items-center gap-1 hover:bg-orange-200 dark:hover:bg-orange-800/60 transition-colors"
+                        title="Dividir folha aqui"
+                      >
+                        <Scissors size={18} />
+                        <span className="text-[10px]">PÁGINA</span>
+                      </button>
+
+                      <div className="flex-1" />
+
+                      <button
+                        onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}
+                        className="toolbar-btn opacity-50 hover:opacity-100"
+                        title="Limpar Tudo"
+                      >
+                        <RotateCcw size={16} />
+                      </button>
+                    </div>
+
+                    <div className="tiptap-paper-editor">
+                      <div className="editor-ruler">
+                        <div className="ruler-marks" />
+                      </div>
+                      <EditorContent editor={editor} />
+                      
+                      {/* Editor Pagination Indicator */}
+                      <div className="sticky bottom-0 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 px-8 py-2 flex justify-between items-center text-[9px] font-black text-gray-400 uppercase tracking-widest z-10 transition-all opacity-80 hover:opacity-100">
+                        <div className="flex items-center gap-4">
+                          <span>DOCUMENTO: {theme || 'S/T'}</span>
+                          <span className="text-primary/50">•</span>
+                          <span>CARACTERES: {editor?.getText().length || 0}</span>
+                        </div>
+                        <div className="bg-primary/10 text-primary px-3 py-1 rounded-full">
+                          PÁGINA {Math.ceil((editor?.getText().length || 0) / 3000)} ESTIMADA
+                        </div>
+                      </div>
                     </div>
                   </div>
-                )}
-                <div dangerouslySetInnerHTML={{ __html: processTextToHtml(content) }} />
-              </article>
+                </div>
+              ) : (
+                <article className="ebook-premium max-w-none bg-white p-1">
+                  {(manualCoverPreview || cover) && (
+                    <div className="mb-20 flex justify-center bg-white page-break">
+                      <div
+                        className="w-full max-w-[550px] aspect-[2/3] shadow-2xl overflow-hidden border border-gray-100"
+                      >
+                        {((manualCoverPreview || cover || '').startsWith('<svg') || (manualCoverPreview || cover || '').startsWith('<?xml') || (manualCoverPreview || cover || '').startsWith('<div')) ? (
+                          <div className="w-full h-full [&_svg]:w-full [&_svg]:h-full" dangerouslySetInnerHTML={{ __html: (manualCoverPreview || cover || '') }} />
+                        ) : (
+                          <img src={(manualCoverPreview || cover || '')} className="w-full h-full object-cover" alt="Capa do E-book" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <div dangerouslySetInnerHTML={{ __html: processTextToHtml(content) }} />
+                  
+                  {/* Pagination Visual Indicator */}
+                  <div className="mt-20 pt-8 border-t border-gray-100 flex justify-between items-center text-[10px] text-gray-400 font-bold uppercase tracking-widest">
+                    <span>Lumina AI • {theme}</span>
+                    <span>Página {Math.ceil((content?.length || 0) / 3000)} estimada</span>
+                  </div>
+                </article>
+              )
             )}
           </div>
         </div>

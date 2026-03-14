@@ -231,11 +231,53 @@ const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, onCheckoutSucc
                 };
             }
 
+            // 0. Criar registro do Pedido (Persistência)
+            console.log('0. Criando registro do pedido no banco...');
+            const orderNumber = `LUM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+            const { data: order, error: orderError } = await supabase
+                .from('orders')
+                .insert({
+                    user_id: user.id,
+                    order_number: orderNumber,
+                    status: 'pending',
+                    subtotal: subtotal,
+                    shipping_cost: shippingPrice,
+                    total: total,
+                    shipping_address_id: addr?.id,
+                    shipping_method: selectedShipping?.name
+                })
+                .select()
+                .single();
+
+            if (orderError) throw new Error(`Erro ao criar pedido: ${orderError.message}`);
+
+            // 0.1 Inserir itens do pedido
+            const orderItemsData = items.map(item => {
+                const isBook = !!item.books;
+                const resource = isBook ? item.books : item.products;
+                return {
+                    order_id: order.id,
+                    book_id: isBook ? resource.id : null,
+                    product_id: !isBook ? resource.id : null,
+                    item_name: isBook ? resource.title : resource.name,
+                    item_price: resource.price || 0,
+                    quantity: item.quantity || 1
+                };
+            });
+
+            const { error: itemsError } = await supabase
+                .from('order_items')
+                .insert(orderItemsData);
+
+            if (itemsError) throw new Error(`Erro ao salvar itens do pedido: ${itemsError.message}`);
+
             console.log('--- ENVIANDO PARA MERCADO PAGO ---');
+            console.log('Order ID:', order.id);
             console.log('Payer Info:', payerInfo);
             console.log('Items:', checkoutItems);
 
-            const result = await initiateCheckout(checkoutItems, payerInfo);
+            const result = await initiateCheckout(checkoutItems, payerInfo, order.id);
 
             if (result.debug_mp) {
                 console.log('--- DEBUG MERCADO PAGO ---');

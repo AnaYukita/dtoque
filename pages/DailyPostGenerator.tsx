@@ -81,11 +81,11 @@ const DailyPostGenerator: React.FC = () => {
                 const newSlides = result.slides || [{ type: 'message', title: result.title, content: result.message }];
 
                 // --- SELEÇÃO DE ILUSTRAÇÃO ALEATÓRIA ---
-                const illustrationCount = 111;
+                const illustrationCount = 99;
                 let randomIllustration;
                 do {
                     randomIllustration = Math.floor(Math.random() * illustrationCount) + 1;
-                } while ([64, 99].includes(randomIllustration));
+                } while ([64].includes(randomIllustration)); // 99 is now the max
 
                 const ext = randomIllustration <= 5 ? 'png' : 'jpg';
                 const illustrationPath = `/illustrations/${randomIllustration.toString().padStart(2, '0')}.${ext}`;
@@ -195,6 +195,34 @@ const DailyPostGenerator: React.FC = () => {
         }
     };
 
+    const handleClearManual = () => {
+        setManualFiles([]);
+        setManualPreviews([]);
+        setSlides([]);
+        setSvgContent('');
+        setCaption('');
+        setHashtags([]);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+
+    const handleManualCaptionGenerate = async () => {
+        if (manualFiles.length === 0) {
+            alert('Selecione uma imagem primeiro.');
+            return;
+        }
+        setLoadingMode('general'); // Use existing loader state
+        try {
+            const result = await generatePostCaption('general', manualFiles.length > 1 ? 'default_carousel' : 'story_msg_verse');
+            setCaption(result.caption);
+            setHashtags(result.hashtags);
+        } catch (error) {
+            console.error('Error generating caption for manual:', error);
+            alert('Não foi possível gerar a legenda no momento.');
+        } finally {
+            setLoadingMode(null);
+        }
+    };
+
     const handleDownloadAll = async () => {
         if (slides.length === 0) return;
 
@@ -223,13 +251,13 @@ const DailyPostGenerator: React.FC = () => {
                         canvas.toBlob((blob) => {
                             if (blob) {
                                 const link = document.createElement('a');
-                                link.download = `slide_${i + 1}_${date.replace(/\//g, '-')}.jpg`;
+                                link.download = `slide_${i + 1}_${date.replace(/\//g, '-')}.webp`;
                                 link.href = URL.createObjectURL(blob);
                                 link.click();
                                 URL.revokeObjectURL(link.href);
                             }
                             resolve(true);
-                        }, 'image/jpeg', 0.95);
+                        }, 'image/webp', 0.8);
                         URL.revokeObjectURL(url);
                     };
                     img.src = url;
@@ -269,20 +297,60 @@ const DailyPostGenerator: React.FC = () => {
         if (!window.confirm('Deseja preparar as imagens e postar no Instagram?')) return;
 
         setIsPosting(true);
+        alert("Iniciando processamento das imagens (Compactando para WebP)...");
         try {
             // 1. Generate/Upload Images
             const uploadedUrls: string[] = [];
             const filesToDelete: string[] = [];
 
             if (manualFiles.length > 0) {
+                console.log("[Post] Iniciando upload manual com compressão WebP...");
                 // MANUAL UPLOAD MODE
                 for (let i = 0; i < manualFiles.length; i++) {
                     const file = manualFiles[i];
-                    const fileName = `daily_posts/uploads/${Date.now()}_${i}_${file.name}`;
+                    // Mantemos o timestamp mas forçamos .webp
+                    const fileName = `daily_posts/uploads/${Date.now()}_${i}.webp`;
 
-                    const { data, error } = await supabase.storage
+                    // --- COMPRESSÃO WEB-P PARA UPLOAD MANUAL ---
+                    const img = new Image();
+                    const url = URL.createObjectURL(file);
+
+                    const blob = await new Promise<Blob | null>((resolve, reject) => {
+                        img.onload = () => {
+                            const canvas = document.createElement('canvas');
+                            // Reduzimos o tamanho se for muito gigante (Canva costuma exportar 3000px+)
+                            const MAX_SIZE = 1440;
+                            let width = img.width;
+                            let height = img.height;
+
+                            if (width > MAX_SIZE || height > MAX_SIZE) {
+                                if (width > height) {
+                                    height *= MAX_SIZE / width;
+                                    width = MAX_SIZE;
+                                } else {
+                                    width *= MAX_SIZE / height;
+                                    height = MAX_SIZE;
+                                }
+                            }
+
+                            canvas.width = width;
+                            canvas.height = height;
+                            const ctx = canvas.getContext('2d');
+                            if (!ctx) { resolve(null); return; }
+
+                            ctx.drawImage(img, 0, 0, width, height);
+                            canvas.toBlob(resolve, 'image/webp', 0.8);
+                            URL.revokeObjectURL(url);
+                        };
+                        img.onerror = reject;
+                        img.src = url;
+                    });
+
+                    if (!blob) throw new Error('Falha ao processar imagem manual ' + (i + 1));
+
+                    const { error } = await supabase.storage
                         .from('marketing-posts')
-                        .upload(fileName, file, { contentType: file.type, upsert: true });
+                        .upload(fileName, blob, { contentType: 'image/webp', upsert: true });
 
                     if (error) throw error;
 
@@ -293,6 +361,7 @@ const DailyPostGenerator: React.FC = () => {
                     uploadedUrls.push(publicUrl);
                     filesToDelete.push(fileName);
                 }
+                alert(`✅ ${manualFiles.length} imagens preparadas (WebP)! Iniciando postagem...`);
             } else {
                 // AUTO GENERATION MODE
                 // Pre-load illustration as Base64 to ensure it renders in Canvas
@@ -347,7 +416,7 @@ const DailyPostGenerator: React.FC = () => {
                             ctx.fillStyle = '#FFFFFF';
                             ctx.fillRect(0, 0, 1080, 1080);
                             ctx.drawImage(img, 0, 0);
-                            canvas.toBlob(resolve, 'image/jpeg', 0.95);
+                            canvas.toBlob(resolve, 'image/webp', 0.8);
                             URL.revokeObjectURL(url);
                         };
                         img.onerror = reject;
@@ -357,7 +426,7 @@ const DailyPostGenerator: React.FC = () => {
                     if (!blob) throw new Error('Falha ao gerar imagem blob');
 
                     // 2. Upload to Supabase Storage
-                    const fileName = `daily_posts/frontend_gen/${selectedPostId}_${i}_${Date.now()}.jpg`;
+                    const fileName = `daily_posts/frontend_gen/${selectedPostId}_${i}_${Date.now()}.webp`;
                     /* We need supabase client here. Assuming it is imported or available via service/hooks. 
                        If not in scope, we will use the service's client logic implicitly if we moved this to service, 
                        but strictly we need 'supabase' instance here. 
@@ -374,7 +443,7 @@ const DailyPostGenerator: React.FC = () => {
                     // I will use a helper from services if available.
                     // Checking imports... `import { supabase } from '../services/supabaseClient';`
 
-                    const { error } = await supabase.storage.from('marketing-posts').upload(fileName, blob, { contentType: 'image/jpeg', upsert: true });
+                    const { error } = await supabase.storage.from('marketing-posts').upload(fileName, blob, { contentType: 'image/webp', upsert: true });
 
                     if (error) throw error;
 
@@ -545,7 +614,7 @@ const DailyPostGenerator: React.FC = () => {
                         URL.revokeObjectURL(link.href);
                     }
                     setConverting(false);
-                }, 'image/jpeg', 0.95);
+                }, 'image/webp', 0.8);
                 URL.revokeObjectURL(url);
             };
             img.src = url;
@@ -570,16 +639,74 @@ const DailyPostGenerator: React.FC = () => {
     const handleScheduleConfirm = async () => {
         if ((!selectedPostId && manualFiles.length === 0) || (manualFiles.length === 0 && slides.length === 0)) return;
 
-        setConverting(true); // Reuse converting as modal loader
+        setConverting(true);
         try {
             let uploadedUrls: string[] = [];
+
             if (manualFiles.length > 0) {
-                // Upload manual files before scheduling
+                // 1. MANUAL UPLOAD MODE (Already working)
                 for (let i = 0; i < manualFiles.length; i++) {
                     const file = manualFiles[i];
                     const fileName = `daily_posts/scheduled/${Date.now()}_${i}_${file.name}`;
                     const { error } = await supabase.storage.from('marketing-posts').upload(fileName, file, { contentType: file.type, upsert: true });
                     if (error) throw error;
+                    const { data: { publicUrl } } = supabase.storage.from('marketing-posts').getPublicUrl(fileName);
+                    uploadedUrls.push(publicUrl);
+                }
+            } else if (slides.length > 0) {
+                // 2. AUTO GENERATION MODE (The Fix)
+                console.log("[Schedule] Gerando imagens para agendamento...");
+
+                // Pre-load illustration
+                let illustrationBase64 = currentIllustration;
+                if (currentIllustration && !currentIllustration.startsWith('data:')) {
+                    try {
+                        const response = await fetch(currentIllustration);
+                        const blob = await response.blob();
+                        await new Promise((resolve) => {
+                            const reader = new FileReader();
+                            reader.onloadend = () => {
+                                illustrationBase64 = reader.result as string;
+                                resolve(true);
+                            };
+                            reader.readAsDataURL(blob);
+                        });
+                    } catch (e) {
+                        console.error("Erro ao converter imagem para base64:", e);
+                    }
+                }
+
+                for (let i = 0; i < slides.length; i++) {
+                    const svgc = generateSVG('', slides[i], i, slides.length, isStory ? 'story' : 'feed', '@cheiadegracadiaria', illustrationBase64);
+
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 1080;
+                    canvas.height = isStory ? 1920 : 1080;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) throw new Error('Canvas context failure');
+
+                    const img = new Image();
+                    const svgBlob = new Blob([svgc], { type: 'image/svg+xml;charset=utf-8' });
+                    const url = URL.createObjectURL(svgBlob);
+
+                    const blob = await new Promise<Blob | null>((resolve, reject) => {
+                        img.onload = () => {
+                            ctx.fillStyle = '#FFFFFF';
+                            ctx.fillRect(0, 0, 1080, 1080);
+                            ctx.drawImage(img, 0, 0);
+                            canvas.toBlob(resolve, 'image/webp', 0.8);
+                            URL.revokeObjectURL(url);
+                        };
+                        img.onerror = reject;
+                        img.src = url;
+                    });
+
+                    if (!blob) throw new Error('Falha ao gerar imagem blob');
+
+                    const fileName = `daily_posts/scheduled/auto_${Date.now()}_${i}.webp`;
+                    const { error } = await supabase.storage.from('marketing-posts').upload(fileName, blob, { contentType: 'image/webp', upsert: true });
+                    if (error) throw error;
+
                     const { data: { publicUrl } } = supabase.storage.from('marketing-posts').getPublicUrl(fileName);
                     uploadedUrls.push(publicUrl);
                 }
@@ -589,14 +716,16 @@ const DailyPostGenerator: React.FC = () => {
                 slides,
                 caption,
                 hashtags,
-                remoteUrls: uploadedUrls.length > 0 ? uploadedUrls : undefined
+                remoteUrls: uploadedUrls
             };
 
-            const scheduledIso = `${scheduleDate}T${scheduleTime}:00`;
+            const scheduledDateObj = new Date(`${scheduleDate}T${scheduleTime}:00`);
+            const scheduledIso = scheduledDateObj.toISOString();
+
             await createDailyPost({
                 post_date: scheduledIso,
                 message_text: JSON.stringify(combinedData),
-                title: manualFiles.length > 0 ? 'Upload Manual (Agendado)' : 'Carrossel Agendado'
+                title: manualFiles.length > 0 ? 'Upload Manual (Agendado)' : (isStory ? 'Story Diário (Agendado)' : 'Carrossel Diário (Agendado)')
             });
 
             await fetchSavedPosts();
@@ -604,9 +733,9 @@ const DailyPostGenerator: React.FC = () => {
             setManualFiles([]);
             setManualPreviews([]);
             alert(`Post agendado com sucesso para ${scheduleDate} às ${scheduleTime}!`);
-        } catch (err) {
+        } catch (err: any) {
             console.error(err);
-            alert('Erro ao agendar postagem.');
+            alert('Erro ao agendar postagem: ' + err.message);
         } finally {
             setConverting(false);
         }
@@ -656,6 +785,9 @@ const DailyPostGenerator: React.FC = () => {
                                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
                                 Proxy IA Ativo
                             </span>
+                            <span className="px-2 py-0.5 bg-orange-100 text-orange-700 rounded-full text-[10px] font-bold border border-orange-200 animate-bounce">
+                                ATUALIZADO: {new Date().toLocaleTimeString()}
+                            </span>
                         </div>
                     </div>
                     <p className="text-gray-500">Gere carrosséis completos com mensagens divinas</p>
@@ -701,6 +833,89 @@ const DailyPostGenerator: React.FC = () => {
                                     <span className="material-symbols-outlined text-lg">smartphone</span>
                                     Story (9:16)
                                 </button>
+                            </div>
+
+                            {/* Manual Upload - High Visibility */}
+                            <div className="mb-6 p-4 bg-orange-50 dark:bg-orange-900/10 border-2 border-dashed border-orange-200 dark:border-orange-800 rounded-2xl">
+                                <div className="flex flex-col gap-3">
+                                    <div className="flex items-center justify-between">
+                                        <h4 className="text-xs font-black uppercase tracking-widest text-orange-600 dark:text-orange-400 flex items-center gap-2">
+                                            <span className="material-symbols-outlined text-sm">upload_file</span>
+                                            Upload Manual (Canva)
+                                        </h4>
+                                        {manualFiles.length > 0 && (
+                                            <button
+                                                onClick={handleClearManual}
+                                                className="text-[10px] font-bold text-red-500 hover:text-red-700 underline flex items-center gap-1"
+                                            >
+                                                <span className="material-symbols-outlined text-xs">close</span>
+                                                Limpar Seleção
+                                            </button>
+                                        )}
+                                    </div>
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        className={`w-full py-4 rounded-xl transition-all flex flex-col items-center justify-center gap-1 group ${manualFiles.length > 0 ? 'bg-orange-500 text-white border-none' : 'bg-white dark:bg-gray-800 border-2 border-dashed border-gray-300 dark:border-gray-600 text-gray-400 hover:border-orange-400 hover:text-orange-500'}`}
+                                    >
+                                        <span className={`material-symbols-outlined text-3xl transition-transform ${manualFiles.length === 0 ? 'group-hover:scale-110' : ''}`}>
+                                            {manualFiles.length > 0 ? 'check_circle' : 'add_photo_alternate'}
+                                        </span>
+                                        <span className="text-sm font-black">
+                                            {manualFiles.length > 0 ? `${manualFiles.length} Artes Selecionadas` : 'Selecionar Artes do Canva'}
+                                        </span>
+                                    </button>
+
+                                    {manualFiles.length > 0 && (
+                                        <div className="space-y-3 mt-2 border-t border-orange-100 dark:border-orange-800 pt-4">
+                                            <div className="flex flex-col gap-1.5">
+                                                <label className="text-[10px] font-bold uppercase text-gray-500 ml-1">Legenda da Postagem</label>
+                                                <textarea
+                                                    value={caption}
+                                                    onChange={(e) => setCaption(e.target.value)}
+                                                    placeholder="Escreva sua legenda aqui..."
+                                                    className="w-full h-32 p-3 rounded-xl border border-gray-200 dark:border-gray-700 dark:bg-gray-800 text-sm focus:ring-2 focus:ring-orange-400 outline-none transition-all resize-none"
+                                                />
+                                            </div>
+
+                                            <div className="flex flex-col gap-1.5">
+                                                <label className="text-[10px] font-bold uppercase text-gray-500 ml-1">Hashtags (separadas por espaço)</label>
+                                                <input
+                                                    type="text"
+                                                    value={hashtags.join(' ')}
+                                                    onChange={(e) => setHashtags(e.target.value.split(' ').filter(t => t.startsWith('#') || t.length > 0).map(t => t.startsWith('#') ? t : `#${t}`))}
+                                                    placeholder="#gratidao #fe..."
+                                                    className="w-full h-10 px-3 rounded-xl border border-gray-200 dark:border-gray-700 dark:bg-gray-800 text-sm focus:ring-2 focus:ring-orange-400 outline-none transition-all"
+                                                />
+                                            </div>
+
+                                            <div className="relative flex items-center gap-2 py-2">
+                                                <div className="flex-1 h-px bg-gray-100 dark:bg-gray-800"></div>
+                                                <span className="text-[9px] font-bold text-gray-400 uppercase">Ou use IA</span>
+                                                <div className="flex-1 h-px bg-gray-100 dark:bg-gray-800"></div>
+                                            </div>
+
+                                            <button
+                                                onClick={handleManualCaptionGenerate}
+                                                disabled={loadingMode !== null}
+                                                className="w-full py-2 bg-white dark:bg-gray-800 border border-orange-100 dark:border-orange-900 rounded-xl text-orange-400 dark:text-orange-500 font-bold text-[10px] flex items-center justify-center gap-2 hover:bg-orange-50 transition-all"
+                                            >
+                                                <span className="material-symbols-outlined text-sm">
+                                                    {loadingMode ? 'sync' : 'auto_awesome'}
+                                                </span>
+                                                {loadingMode ? 'Gerando...' : 'Gerar com IA'}
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    <input
+                                        type="file"
+                                        ref={fileInputRef}
+                                        onChange={handleFileSelect}
+                                        multiple
+                                        accept="image/*"
+                                        className="hidden"
+                                    />
+                                </div>
                             </div>
 
                             <div className="flex flex-col gap-3">
@@ -767,57 +982,21 @@ const DailyPostGenerator: React.FC = () => {
                                         </div>
                                     )}
 
-                                    <div className="pt-4 border-t border-gray-100 dark:border-gray-700 mt-2">
-                                        <button
-                                            onClick={() => fileInputRef.current?.click()}
-                                            className="w-full bg-white dark:bg-gray-800 border-2 border-dashed border-gray-300 dark:border-gray-600 text-gray-500 hover:border-primary hover:text-primary py-4 rounded-xl transition-all flex flex-col items-center justify-center gap-1 group"
-                                        >
-                                            <span className="material-symbols-outlined text-3xl group-hover:scale-110 transition-transform">cloud_upload</span>
-                                            <span className="text-xs font-bold uppercase tracking-wider">Subir Arte do Canva (Manual)</span>
-                                            <span className="text-[10px] opacity-60">Suporta múltiplos arquivos (Carrossel)</span>
-                                        </button>
-                                        <input
-                                            type="file"
-                                            ref={fileInputRef}
-                                            onChange={handleFileSelect}
-                                            multiple
-                                            accept="image/*"
-                                            className="hidden"
-                                        />
-                                    </div>
                                 </div>
                             </div>
 
-                            {svgContent && (
+                            {(svgContent || manualFiles.length > 0) && (
                                 <div className="mt-6 space-y-3">
-                                    <button
-                                        onClick={slides.length > 1 ? handleDownloadAll : handleConvertSingle}
-                                        disabled={converting}
-                                        className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2"
-                                    >
-                                        <span className="material-symbols-outlined">download</span>
-                                        {converting ? 'Baixando slides...' : (slides.length > 1 ? 'Baixar Carrossel' : 'Baixar JPG')}
-                                    </button>
 
                                     <button
                                         onClick={handlePost}
-                                        disabled={isPosting || !selectedPostId}
+                                        disabled={isPosting || (!selectedPostId && manualFiles.length === 0)}
                                         className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 disabled:opacity-50 text-white font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2"
                                     >
                                         <span className="material-symbols-outlined">{isPosting ? 'sync' : 'send'}</span>
                                         {isPosting ? 'Postando...' : 'Postar no Instagram'}
                                     </button>
 
-                                    <div className="flex gap-4 mb-4">
-                                        <button
-                                            onClick={handleExportCSV}
-                                            className="flex-1 bg-teal-500 hover:bg-teal-600 text-white font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2"
-                                            title="Baixar arquivo para Criar em Lote no Canva"
-                                        >
-                                            <span className="material-symbols-outlined">table_view</span>
-                                            CSV para Canva
-                                        </button>
-                                    </div>
 
                                     <button
                                         onClick={() => setShowScheduleModal(true)}
