@@ -8,6 +8,7 @@ import Creator from './pages/Creator';
 import SocialGenerator from './pages/SocialGenerator';
 import Admin from './pages/Admin';
 import AdminBooks from './pages/AdminBooks';
+import AdminCategories from './pages/AdminCategories';
 import AdminSales from './pages/AdminSales';
 import AdminProducts from './pages/AdminProducts';
 import Auth from './pages/Auth';
@@ -17,6 +18,7 @@ import DailyPostGenerator from './pages/DailyPostGenerator';
 import Boutique from './pages/Boutique';
 import MyOrders from './pages/MyOrders';
 import PaymentStatus from './pages/PaymentStatus';
+import AdminBanners from './pages/AdminBanners';
 import { supabase } from './services/supabaseClient';
 import CartDrawer from './components/CartDrawer';
 
@@ -57,6 +59,8 @@ const App: React.FC = () => {
             <Route path="/admin/books" element={<AdminBooks />} />
             <Route path="/admin/sales" element={<AdminSales />} />
             <Route path="/admin/products" element={<AdminProducts />} />
+            <Route path="/admin/categories" element={<AdminCategories />} />
+            <Route path="/admin/banners" element={<AdminBanners />} />
             <Route path="/auth" element={<Auth />} />
             <Route path="/profile" element={<Profile />} />
             <Route path="/reader/:id" element={<Reader />} />

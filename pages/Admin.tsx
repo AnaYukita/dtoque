@@ -55,6 +55,22 @@ const Admin: React.FC = () => {
             color: 'bg-accent-lilac',
             textColor: 'text-white'
         },
+        {
+            title: 'Gerenciar Categorias',
+            description: 'Cadastre categorias personalizadas para a Loja como "Lembrancinhas".',
+            icon: 'category',
+            path: '/admin/categories',
+            color: 'bg-orange-500',
+            textColor: 'text-white'
+        },
+        {
+            title: 'Gerenciar Banners',
+            description: 'Configure os banners rotativos da tela inicial, cupons e avisos.',
+            icon: 'view_carousel',
+            path: '/admin/banners',
+            color: 'bg-indigo-600',
+            textColor: 'text-white'
+        },
     ];
 
     return (
